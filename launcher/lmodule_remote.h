@@ -8,14 +8,20 @@
 #ifdef _WIN32
 #include <direct.h>
 #include <windows.h>
-#define LMOD_PLATFORM "windows"
 #define LMOD_MKDIR(p) _mkdir(p)
 #define LMOD_RMDIR(p) _rmdir(p)
 #else
 #include <unistd.h>
-#define LMOD_PLATFORM "macos"
 #define LMOD_MKDIR(p) mkdir(p,0755)
 #define LMOD_RMDIR(p) rmdir(p)
+#endif
+/* Linux has no published module zip of its own. The Windows packages carry the
+ * same game data, and their programs are opencnc3d-game.exe / TiberianDawn.dll,
+ * so unpacking one beside a Linux build does not replace opencnc3d or the .so. */
+#if defined(_WIN32) || defined(__linux__)
+#define LMOD_PLATFORM "windows"
+#else
+#define LMOD_PLATFORM "macos"
 #endif
 #define LMOD_CAP (4*1024*1024)
 #define LMOD_FILES 20000
@@ -30,12 +36,29 @@ static int lmod_hex(const char *p)
 static int lmod_equal(const char *a,const char *b)
 { while(*a&&*b){if(tolower((unsigned char)*a++)!=tolower((unsigned char)*b++))return 0;}return !*a&&!*b; }
 static const char *lmod_version(const char *s){return s&&s[0]=='v'?s+1:s;}
+/* v0.9.0+248233a-dirty and v0.9.0 are the same release. The +sha/-dirty tail is
+ * which tree was compiled, not a different public version. */
+static void lmod_base(const char *s, char *out, size_t n)
+{
+    size_t i = 0;
+    if (!s) s = "";
+    if (*s == 'v' || *s == 'V') s++;
+    while (*s && *s != '+' && i + 1 < n) out[i++] = *s++;
+    out[i] = 0;
+}
+static int lmod_same_release(const char *tag, const char *build)
+{
+    char a[128], b[128];
+    lmod_base(tag, a, sizeof a);
+    lmod_base(build, b, sizeof b);
+    return a[0] && !strcmp(a, b);
+}
 static const LJ_Value *lmod_release(const LJ_Value *root,const char *build)
 {
     const LJ_Value *r=lj_get(root,"latest"),*p;const char *tag=lj_str(r,"tag");
-    if(tag&&!strcmp(lmod_version(tag),lmod_version(build)))return r;
+    if(tag&&lmod_same_release(tag,build))return r;
     for(p=lj_first(lj_get(root,"releases"));p;p=lj_next(p)){
-        tag=lj_str(p,"tag");if(tag&&!strcmp(lmod_version(tag),lmod_version(build)))return p;
+        tag=lj_str(p,"tag");if(tag&&lmod_same_release(tag,build))return p;
     }
     return NULL;
 }
@@ -46,6 +69,29 @@ static const LJ_Value *lmod_asset(const LJ_Value *release,const char *name)
         const char *n=lj_str(a,"name");if(n&&!strcmp(n,name)){if(found)return NULL;found=a;}
     }
     return found;
+}
+/* One module ZIP of a release: the single asset `name`, or else the parts name.001,
+ * name.002, ... in order. Their sizes add up to the whole ZIP. Returns 0 when the
+ * release has neither, or when the parts do not form a contiguous run. */
+static int lmod_module_assets(const LJ_Value *release,const char *name,LMOD_Asset *out)
+{
+    const LJ_Value *a;char part[320];int i;
+    memset(out,0,sizeof *out);
+    a=lmod_asset(release,name);
+    if(a){out->id=lj_num(a,"id",0);out->size=lj_num(a,"size",-1);return out->id>0&&out->size>0;}
+    for(i=0;i<LMOD_PART_MAX;i++){
+        snprintf(part,sizeof part,"%s.%03d",name,i+1);
+        a=lmod_asset(release,part);
+        if(!a)break;
+        out->part_id[i]=lj_num(a,"id",0);out->part_size[i]=lj_num(a,"size",-1);
+        if(out->part_id[i]<=0||out->part_size[i]<=0)return 0;
+        out->size+=out->part_size[i];out->parts=i+1;
+    }
+    if(out->parts<2)return 0;
+    snprintf(part,sizeof part,"%s.%03d",name,out->parts+1);
+    if(lmod_asset(release,part))return 0; /* a gap or a longer run than the catalog allows */
+    out->id=out->part_id[0];
+    return 1;
 }
 /* Approved feed entries only. A newer preview or another platform's catalog
  * cannot hide the most recent complete module release for this platform. */
@@ -79,7 +125,7 @@ static int lmod_release_has_modules(const LJ_Value *release)
     asset=lmod_asset(release,name);if(lj_num(asset,"id",0)<=0||lj_num(asset,"size",0)<=0)return 0;
     for(i=0;i<2;i++){
         snprintf(name,sizeof name,"OpenCNC3D-module-%s-%s-v%s.zip",i?"ra":"td",LMOD_PLATFORM,lmod_version(tag));
-        asset=lmod_asset(release,name);if(lj_num(asset,"id",0)>0&&lj_num(asset,"size",0)>0)return 1;
+        {LMOD_Asset found;if(lmod_module_assets(release,name,&found))return 1;}
     }
     return 0;
 }
@@ -93,7 +139,7 @@ static const LJ_Value *lmod_latest_release(const LJ_Value *root)
 }
 int lmod_catalog_read(const char *build,const char *json,const char *catalog,LMOD_Catalog *out,char *err,int len)
 {
-    LJ_Value *root;const LJ_Value *release,*asset;char *copy,*line,*save=NULL;
+    LJ_Value *root;const LJ_Value *release;char *copy,*line,*save=NULL;
     LMOD_Catalog result;int header=0,version=0,count=0;
     memset(&result,0,sizeof result);memset(out,0,sizeof *out);
     if(!build||!json||!catalog||strlen(catalog)>=LMOD_CAP)goto bad;
@@ -104,6 +150,9 @@ int lmod_catalog_read(const char *build,const char *json,const char *catalog,LMO
     for(line=lmod_line(copy,&save);line;line=lmod_line(NULL,&save)){
         char key[32],id[16],platform[24],name[256],sha[80],extra;long long size;int target;
         while(*line==' '||*line=='\t')line++;
+        /* "#+module" is a module published in parts (see lmod_module_assets). Its size and
+         * SHA-256 are still checked below, so the marker only says which lines to read. */
+        if(!strncmp(line,"#+module ",9))line+=2;
         if(!*line||*line=='#'||*line=='\r')continue;
         if(sscanf(line,"modules %d %c",&target,&extra)==1){if(header++||target!=1)goto parsebad;continue;}
         if(sscanf(line,"version %99s %c",result.version,&extra)==1){if(version++||strcmp(lmod_version(build),result.version))goto parsebad;continue;}
@@ -113,12 +162,15 @@ int lmod_catalog_read(const char *build,const char *json,const char *catalog,LMO
         if(strcmp(platform,LMOD_PLATFORM))continue;
         target=!strcmp(id,"ra");
         {char expected[256];snprintf(expected,sizeof expected,"OpenCNC3D-module-%s-%s-v%s.zip",id,platform,lmod_version(build));if(strcmp(name,expected))goto parsebad;}
-        asset=lmod_asset(release,name);
-        if(result.module[target].available||!lmod_hex(sha)||size<=0||size>4000000000LL||!asset||
-           lj_num(asset,"id",0)<=0||lj_num(asset,"size",-1)!=size)goto parsebad;
-        result.module[target].available=1;result.module[target].id=lj_num(asset,"id",0);
-        result.module[target].size=size;snprintf(result.module[target].name,256,"%s",name);
-        snprintf(result.module[target].sha,65,"%s",sha);count++;
+        {
+            LMOD_Asset found;
+            if(result.module[target].available||!lmod_hex(sha)||size<=0||size>4000000000LL||
+               !lmod_module_assets(release,name,&found)||found.size!=size)goto parsebad;
+            found.available=1;found.size=size;
+            snprintf(found.name,sizeof found.name,"%s",name);
+            snprintf(found.sha,sizeof found.sha,"%s",sha);
+            result.module[target]=found;count++;
+        }
     }
     free(copy);lj_free(root);
     if(header!=1||version!=1||!count)goto bad;
@@ -147,6 +199,8 @@ int lmod_catalog_fetch_at(const char *site,const char *build,LMOD_Catalog *out,c
     lmod_asset_url(site,id,url,sizeof url);text=ln_get_text(url,LCFG_KEY,LMOD_CAP,err,len);
     if(!text||strlen(text)!=(size_t)size)goto done;
     ok=lmod_catalog_read(build,json,text,out,err,len);if(ok)snprintf(out->site,sizeof out->site,"%s",site);
+    if(ok&&strcmp(lmod_version(build),out->version))
+        fprintf(stderr,"module catalog: %s matches %s\n",build,out->version);
 done:if(!ok&&!err[0])snprintf(err,(size_t)len,"The public module catalog could not be checked. Reopen the browser to retry.");
     lj_free(root);free(json);free(text);return ok;
 }
@@ -234,7 +288,7 @@ static int lmod_install_public(const char *dir,int target,const char *build,cons
                                 int (*cb)(void *,int,int),void *user,char *err,int len)
 {
     char manifest[80],record[512];char *text;LMOD_Files files;const char *last[2];LZ_File extra[2];int ok;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     static const char *const td_required[]={"TiberianDawn.dll","opencnc3d-game.exe","CONQUER.MIX"};
 #else
     static const char *const td_required[]={"TiberianDawn.dylib","opencnc3d","CONQUER.MIX"};
@@ -437,9 +491,11 @@ int lmod_module_update_available(const char *dir,int target,const char *build)
 
 /* The asset identity in the part name prevents a different release/hash ever
  * resuming over old bytes. HTTP Range verifies offsets; SHA verifies the whole. */
-typedef struct {int (*cb)(void *,int,int);void *user;} LMOD_Download;
+typedef struct {int (*cb)(void *,int,int);void *user;long long base,all;} LMOD_Download;
+/* base: bytes of the ZIP that earlier parts already brought; all: the whole ZIP's size. */
 static int lmod_download_progress(void *user,long long done,long long total)
-{LMOD_Download *p=(LMOD_Download *)user;return !p->cb||p->cb(p->user,total>0?(int)(done*700/total):0,1000);}
+{LMOD_Download *p=(LMOD_Download *)user;long long d=p->base+done,t=p->all>0?p->all:total;
+ return !p->cb||p->cb(p->user,t>0?(int)(d*700/t):0,1000);}
 static int lmod_extract_progress(void *user,int done,int total)
 {LMOD_Download *p=(LMOD_Download *)user;return !p->cb||p->cb(p->user,700+(total>0?done*300/total:0),1000);}
 static int lmod_replace(const char *from,const char *to)
@@ -458,33 +514,103 @@ static int lmod_write_side(const char *dir,int target,const char *suffix,const c
     f=fopen(temp,"wb");if(!f)return 0;ok=fputs(text,f)>=0;if(fclose(f))ok=0;
     if(!ok){remove(temp);return 0;}if(lmod_replace(temp,path)){remove(temp);snprintf(err,(size_t)len,"The verified package could not be cached.");return 0;}return 1;
 }
+/* Joins a module published in parts (name.001 .. name.NNN) into the ZIP. The first part
+ * becomes the ZIP's start, and each later part is appended and then deleted, so joining
+ * needs room for about one part more, not a second copy of the whole ZIP. The joined file
+ * must match the manifest's size and SHA-256 before it takes the ZIP's name. */
+static int lmod_join_parts(char paths[][1400],int count,const char *zip,const LMOD_Asset *asset,
+                           char *err,int len)
+{
+    char joined[1420],sha[65],buf[65536];FILE *in,*out=NULL;size_t n;int i,ok=1;
+    long long most=0,free_bytes=0;
+    snprintf(joined,sizeof joined,"%s.joining",zip);
+    if(lz_is_symlink(joined))return 0;
+    for(i=0;i<count;i++)if(asset->part_size[i]>most)most=asset->part_size[i];
+    /* Checked before anything is touched: a refusal here keeps every part for a retry. */
+    if(lp_free_bytes(paths[0],&free_bytes)&&free_bytes<most+(16LL<<20)){
+        snprintf(err,(size_t)len,"Not enough free disk space to join the module: about %lld MB more are needed. No game files were changed.",
+                 (most+(16LL<<20)-free_bytes)/(1024*1024)+1);
+        return 0;
+    }
+    if(rename(paths[0],joined)){snprintf(err,(size_t)len,"The module parts could not be joined. No game files were changed.");return 0;}
+    out=fopen(joined,"ab");
+    if(!out)ok=0;
+    for(i=1;i<count&&ok;i++){
+        in=fopen(paths[i],"rb");
+        if(!in){ok=0;break;}
+        while((n=fread(buf,1,sizeof buf,in))>0)if(fwrite(buf,1,n,out)!=n){ok=0;break;}
+        if(ferror(in))ok=0;
+        fclose(in);
+        if(ok&&fflush(out))ok=0;
+        if(ok)remove(paths[i]); /* its bytes are in the joined file; the space is free again */
+    }
+    if(out&&fclose(out))ok=0;
+    if(!ok){
+        /* The parts not yet appended are still on disk, so a retry downloads only the rest. */
+        remove(joined);
+        snprintf(err,(size_t)len,"The module parts could not be joined, most likely because the disk is full. No game files were changed.");
+        return 0;
+    }
+    if(ln_file_size(joined)!=asset->size||!lz_sha256_file(joined,sha,err,len)||strcmp(sha,asset->sha)){
+        remove(joined);
+        snprintf(err,(size_t)len,"The downloaded module failed its checksum. No game files were changed.");
+        return 0;
+    }
+    if(lmod_replace(joined,zip)){remove(joined);snprintf(err,(size_t)len,"The verified module package could not take its cache name.");return 0;}
+    return 1;
+}
 int lmod_install_remote(const char *dir,int target,const char *build,const LMOD_Catalog *catalog,
                          int (*cb)(void *,int,int),void *user,char *err,int len)
 {
-    const LMOD_Asset *asset;LMOD_Download progress;LZ_Lock lock;int own=0,ok=0,rc;long status;
-    char cache[1400],part[1400],rel[160],zip[1400],url[1400],sha[65],side[128];
+    const LMOD_Asset *asset;LMOD_Download progress;LZ_Lock lock;int own=0,ok=0,rc,i,count;long status;
+    char cache[1400],zip[1400],url[1400],sha[65],side[128],piece[LMOD_PART_MAX][160],rel[1400],
+         paths[LMOD_PART_MAX][1400];
+    const char *keep[LMOD_PART_MAX+1];
+    long long pid,want,base=0;
     err[0]=0;
     if(lz_is_private_developer(dir)){snprintf(err,(size_t)len,"This private source build is updated from its source checkout, not public game packages.");return 0;}
     if(!catalog||target<0||target>1||strcmp(lmod_version(build),catalog->version)||!lmod_site_ok(catalog->site))goto invalid;
-    asset=&catalog->module[target];if(!asset->available||asset->id<=0||asset->size<=0||!lmod_hex(asset->sha))goto invalid;
+    asset=&catalog->module[target];if(!asset->available||asset->size<=0||!lmod_hex(asset->sha))goto invalid;
+    if(asset->parts<=0&&asset->id<=0)goto invalid;
+    if(asset->parts>LMOD_PART_MAX)goto invalid;
     if(!lz_held_here(dir)){if(lz_lock_new(dir,&lock)!=1){snprintf(err,(size_t)len,"Another launcher is using this installation.");return 0;}own=1;}
     if(!lz_inside(dir,".opencnc3d-modules",cache,sizeof cache)||lz_is_symlink(cache))goto done;
     if(LMOD_MKDIR(cache)&&errno!=EEXIST)goto done;
-    snprintf(rel,sizeof rel,".opencnc3d-modules/%s-%lld-%.64s.ocpart",target?"ra":"td",asset->id,asset->sha);
-    if(!lz_inside(dir,rel,part,sizeof part)||lz_is_symlink(part)||!lmod_cache_path(dir,target,"",zip))goto done;
-    /* A piece of this game's package from another release or another upload can never be
-     * resumed (the name carries the asset's id and checksum), so it goes before the
-     * download starts; the piece this download continues stays. */
-    lmod_cache_drop(dir,target,rel+sizeof ".opencnc3d-modules/"-1,0);
-    progress.cb=cb;progress.user=user;
+    if(!lmod_cache_path(dir,target,"",zip))goto done;
+    count=asset->parts>0?asset->parts:1;
+    /* One piece per asset: a single ZIP has one, a ZIP in parts has one per part. A piece
+     * name carries its asset's id and the release's checksum, so a piece from another upload
+     * is never resumed. Pieces of this download stay, and the rest of this game's go. */
+    for(i=0;i<count;i++){
+        pid=asset->parts>0?asset->part_id[i]:asset->id;
+        snprintf(piece[i],sizeof piece[i],"%s-%lld-%.64s.ocpart",target?"ra":"td",pid,asset->sha);
+        keep[i]=piece[i];
+    }
+    keep[count]=NULL;
+    lmod_cache_drop(dir,target,keep,0);
+    progress.cb=cb;progress.user=user;progress.base=0;progress.all=asset->size;
     if(!lz_sha256_file(zip,sha,err,len)||strcmp(sha,asset->sha)||ln_file_size(zip)!=asset->size){
-        lmod_asset_url(catalog->site,asset->id,url,sizeof url);
-        rc=ln_get_range(url,LCFG_KEY,part,0,asset->size,30,NULL,lmod_download_progress,&progress,&status,err,len);
-        if(rc!=LN_RANGE_OK)goto done;
-        if(ln_file_size(part)!=asset->size||!lz_sha256_file(part,sha,err,len)||strcmp(sha,asset->sha)){
-            remove(part);snprintf(err,(size_t)len,"The downloaded module failed its checksum. No game files were changed.");goto done;
+        for(i=0;i<count;i++){
+            snprintf(rel,sizeof rel,".opencnc3d-modules/%s",piece[i]);
+            if(!lz_inside(dir,rel,paths[i],sizeof paths[i])||lz_is_symlink(paths[i]))goto done;
         }
-        if(lmod_replace(part,zip)){snprintf(err,(size_t)len,"The verified module package could not take its cache name.");goto done;}
+        for(i=0;i<count;i++){
+            pid=asset->parts>0?asset->part_id[i]:asset->id;
+            want=asset->parts>0?asset->part_size[i]:asset->size;
+            if(ln_file_size(paths[i])==want){base+=want;continue;} /* finished in an earlier attempt */
+            progress.base=base;
+            lmod_asset_url(catalog->site,pid,url,sizeof url);
+            rc=ln_get_range(url,LCFG_KEY,paths[i],0,want,30,NULL,lmod_download_progress,&progress,&status,err,len);
+            if(rc!=LN_RANGE_OK)goto done;
+            if(ln_file_size(paths[i])!=want){snprintf(err,(size_t)len,"A part of the module download is incomplete. No game files were changed.");goto done;}
+            base+=want;
+        }
+        if(count==1){
+            if(ln_file_size(paths[0])!=asset->size||!lz_sha256_file(paths[0],sha,err,len)||strcmp(sha,asset->sha)){
+                remove(paths[0]);snprintf(err,(size_t)len,"The downloaded module failed its checksum. No game files were changed.");goto done;
+            }
+            if(lmod_replace(paths[0],zip)){snprintf(err,(size_t)len,"The verified module package could not take its cache name.");goto done;}
+        }else if(!lmod_join_parts(paths,count,zip,asset,err,len))goto done;
     }
     snprintf(side,sizeof side,"%s\n",asset->sha);if(!lmod_write_side(dir,target,".sha256",side,err,len))goto done;
     snprintf(side,sizeof side,"%s\n",catalog->version);if(!lmod_write_side(dir,target,".version",side,err,len))goto done;

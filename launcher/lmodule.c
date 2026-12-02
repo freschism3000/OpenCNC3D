@@ -17,7 +17,7 @@
  * --module ra3d --play refused it. tools/launcher/module-check.sh holds a folder
  * shaped like a package to this list. */
 const char *const lmod_ra_needs[] = {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     "ra3d/opencnc3d-game.exe",
     "ra3d/RedAlert.dll",
 #else
@@ -75,6 +75,7 @@ int lmod_folder_installed(const char *dir, const char *folder)
 }
 
 #include "lzip.h"
+#include "lpath.h"
 #include <errno.h>
 #include <sys/stat.h>
 #include "lmodule_files.h"
@@ -95,7 +96,7 @@ static int lmod_cache_path(const char *dir, int target, const char *suffix, char
     return lz_inside(dir, rel, out, 1400) && !lz_is_symlink(out);
 }
 /* Below, beside the rest of the download folder's handling. */
-static int lmod_cache_drop(const char *dir, int target, const char *keep_part, int with_package);
+static int lmod_cache_drop(const char *dir, int target, const char *const *keep, int with_package);
 static void lmod_package_done(const char *dir, int target);
 static int lmod_is_cache_package(const char *dir, int target, const char *zip);
 
@@ -110,7 +111,7 @@ int lmod_install_cached(const char *dir, int target, const char *build, int (*cb
                          char *err, int len)
 {
     char zip[1400], sidecar[1400], expected[80], actual[65], version[100]; FILE *f;
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     static const char *const td_required[] = {"TiberianDawn.dll", "CONQUER.MIX"};
 #else
     static const char *const td_required[] = {"TiberianDawn.dylib", "CONQUER.MIX"};
@@ -165,7 +166,7 @@ int lmod_install_cached(const char *dir, int target, const char *build, int (*cb
 
 int lmod_td_present(const char *dir)
 {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
     return lmod_has_file(dir, "TiberianDawn.dll") && lmod_has_file(dir, "opencnc3d-game.exe");
 #else
     return lmod_has_file(dir, "TiberianDawn.dylib") && lmod_has_file(dir, "opencnc3d");
@@ -318,7 +319,7 @@ int lmod_remove_all(const char *dir, void (*each)(void *, const char *), void *u
  * With the package, the folder itself goes once empty; anything else in it stays, and
  * the other game's share is never touched. 1 when nothing of that share is left, or
  * there was no folder. */
-static int lmod_cache_drop(const char *dir, int target, const char *keep_part, int with_package)
+static int lmod_cache_drop(const char *dir, int target, const char *const *keep, int with_package)
 {
     static const char *const sides[] = {"", ".sha256", ".version", ".sha256.new", ".version.new", NULL};
     const char *prefix = target ? "ra-" : "td-";
@@ -346,9 +347,14 @@ static int lmod_cache_drop(const char *dir, int target, const char *keep_part, i
     while ((e = readdir(d)) != NULL) {
         size_t len = strlen(e->d_name);
         if (len <= 7 || len >= 300 || strcmp(e->d_name + len - 7, ".ocpart") ||
-            strncmp(e->d_name, prefix, 3) || !lz_name_safe(e->d_name) ||
-            (keep_part && !strcmp(e->d_name, keep_part)))
+            strncmp(e->d_name, prefix, 3) || !lz_name_safe(e->d_name))
             continue;
+        if (keep) {
+            int k, kept = 0;
+            for (k = 0; keep[k]; k++)
+                if (!strcmp(e->d_name, keep[k])) kept = 1;
+            if (kept) continue;
+        }
         if (n == cap) {
             int grow = cap ? cap * 2 : 16;
             char **more = (char **)realloc(names, (size_t)grow * sizeof *more);

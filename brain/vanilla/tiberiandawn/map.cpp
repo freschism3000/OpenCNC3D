@@ -60,6 +60,7 @@
  *   MapClass::Write_Binary -- writes the map's binary image file                              *
  * - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - */
 
+#include "opencnc3d_compat.h"   // OpenCNC3D: Win32 shims for non-Windows builds
 #include "function.h"
 #include "../common/fire_visibility.h"
 #include "tile.h"
