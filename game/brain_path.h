@@ -119,4 +119,37 @@ static const char* opencnc3d_find_brain(const char* explicitPath)
     return OPENCNC3D_BRAIN_LIB;
 }
 
+#if defined(__linux__)
+/* Red Alert's library. Same order as Tiberian Dawn where it applies: the
+   working directory, then beside the executable. A menu start whose working
+   directory is the data folder still loads the library that was installed
+   next to opencnc3d. The Windows module's ra3d/RedAlert.dll is not this file. */
+static const char* opencnc3d_find_ra_brain(void)
+{
+    static const char* candidates[] = {
+        "../brain/vanilla/build-native/redalert/RedAlert.so",
+        "./RedAlert.so",
+        NULL
+    };
+    static char beside[1024];
+    int i;
+
+    for (i = 0; candidates[i]; i++)
+        if (access(candidates[i], R_OK) == 0)
+            return candidates[i];
+
+    {
+        char* base = SDL_GetBasePath();
+        if (base) {
+            snprintf(beside, sizeof beside, "%sRedAlert.so", base);
+            SDL_free(base);
+            if (access(beside, R_OK) == 0)
+                return beside;
+        }
+    }
+
+    return "./RedAlert.so";
+}
+#endif
+
 #endif /* OPENCNC3D_BRAIN_PATH_H */
