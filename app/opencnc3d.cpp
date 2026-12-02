@@ -3800,10 +3800,12 @@ static void shell_select_ra(DMS_Config& mcfg, const char*& intro_file)
        on Red Alert's maps and countries (the multiplayer arm below) */
     em_set_route_ready(EM_ROUTE_NETWORK, 1);
 }
+#include "gpu_prime.h"
 
 int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
+    opencnc3d_prefer_discrete_gpu();
     std::set_terminate(opencnc3d_terminate_handler);
     /* --langget CODE: fetch a language pack (game/lang_mod.h) into this install and exit,
        printing its progress; no window. The way to test a pack without the Settings box. */
