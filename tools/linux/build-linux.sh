@@ -87,8 +87,11 @@ compile_c gnu89 net/roomcode.c
 compile_c gnu99 $WIN_HTTP_C
 
 echo "== enhanced menu"
-$CXX -std=c++14 -O2 -g $CDEFS $INC -c "$WIN_MENU_CPP" -o "$OBJ/enhanced_menu.o"
-COBJ="$COBJ $OBJ/enhanced_menu.o"
+for f in $WIN_MENU_CPP; do
+    o="$OBJ/$(basename "$f" .cpp).o"
+    $CXX -std=c++14 -O2 -g $CDEFS $INC -c "$f" -o "$o"
+    COBJ="$COBJ $o"
+done
 
 # dllinterface.h uses Microsoft anonymous unions and __declspec. cnc_eyes.cpp
 # blanks __declspec itself; -fpermissive is what lets GCC accept the unions,
