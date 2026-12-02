@@ -67,7 +67,16 @@ void lmod_prune_parents(const char *dir, const char *rel);
 
 /* Version-bound public catalog. An available entry always binds the whole ZIP's
  * mandatory SHA-256 and byte length to one asset of this exact release. */
-typedef struct { int available; long long id, size; char name[256], sha[65]; } LMOD_Asset;
+/* A module ZIP past GitHub's 2 GiB per-asset limit is published as name.001 .. name.NNN.
+ * Those parts join in order into the ZIP; parts == 0 means one asset named by id. */
+#define LMOD_PART_MAX 8
+typedef struct {
+    int available;
+    long long id, size;
+    char name[256], sha[65];
+    int parts;
+    long long part_id[LMOD_PART_MAX], part_size[LMOD_PART_MAX];
+} LMOD_Asset;
 typedef struct { char version[100], site[1024]; LMOD_Asset module[2]; } LMOD_Catalog;
 int lmod_catalog_read(const char *build, const char *builds_json, const char *catalog,
                        LMOD_Catalog *out, char *err, int errlen);

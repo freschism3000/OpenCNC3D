@@ -292,6 +292,40 @@ static unsigned int lz_u16(const unsigned char *p)
     return (unsigned int)p[0] | ((unsigned int)p[1] << 8);
 }
 
+/* A central entry whose 32-bit size or offset reads 0xFFFFFFFF keeps the real value in
+ * its Zip64 extra field (id 1). That field holds, for each such 32-bit field and in this
+ * order, usize, csize, lho, as eight bytes each. A value past 32 bits is refused, since
+ * the walker keeps 32 bits. */
+static int lz_zip64_entry(const unsigned char *x, unsigned int xlen, unsigned int *usize,
+                          unsigned int *csize, unsigned int *lho)
+{
+    unsigned int i = 0;
+    while (i + 4 <= xlen) {
+        unsigned int id = lz_u16(x + i), sz = lz_u16(x + i + 2), p = i + 4, q = p;
+        unsigned int *fields[3];
+        unsigned int k;
+        if (p + sz > xlen)
+            return 0;
+        if (id != 0x0001) {
+            i = p + sz;
+            continue;
+        }
+        fields[0] = usize;
+        fields[1] = csize;
+        fields[2] = lho;
+        for (k = 0; k < 3; k++) {
+            if (*fields[k] != 0xFFFFFFFFu)
+                continue;
+            if (q + 8 > p + sz || lz_u32(x + q + 4))
+                return 0;
+            *fields[k] = lz_u32(x + q);
+            q += 8;
+        }
+        return 1;
+    }
+    return 0;
+}
+
 /* One entry of the central directory, as a callback sees it. `crc` and `usize`
  * are what let the extractor recognise a file already on disk as this entry
  * without opening it for writing, and check what it wrote. */
@@ -395,6 +429,12 @@ static int lz_walk_cd(const char *zip, LZ_Walk fn, void *user, char *err, int er
         if (namelen >= sizeof name || (unsigned long long)off + 46 + namelen + extralen + commentlen > cdsize) {
             snprintf(err, (size_t)errlen, "the archive names a file with an absurd path");
             goto done;
+        }
+        if (e.usize == 0xFFFFFFFFu || e.csize == 0xFFFFFFFFu || e.lho == 0xFFFFFFFFu) {
+            if (!lz_zip64_entry(cd + off + 46 + namelen, extralen, &e.usize, &e.csize, &e.lho)) {
+                snprintf(err, (size_t)errlen, "the archive's Zip64 index is damaged");
+                goto done;
+            }
         }
         if (memchr(cd + off + 46, 0, namelen)) {
             snprintf(err, (size_t)errlen, "the archive names a file with an embedded NUL");goto done;
