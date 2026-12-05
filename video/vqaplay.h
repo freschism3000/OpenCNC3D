@@ -43,6 +43,7 @@ int vq_channels(const VQ_Movie *m);
 int vq_next_frame(VQ_Movie *m);
 
 /* The current frame: w*h palette indices, and 768 bytes of 8-bit RGB. */
+int vq_is_rgba(const VQ_Movie *m); /* HD override returns w*h*4 RGBA instead. */
 const unsigned char *vq_pixels(const VQ_Movie *m);
 const unsigned char *vq_palette(const VQ_Movie *m);
 

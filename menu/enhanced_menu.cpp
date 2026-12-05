@@ -5,6 +5,9 @@
 #include "enhanced_menu_font.h"
 extern "C" {
 #include "pngwrite.h"
+#ifdef OPENCNC3D_MP4
+#include "hdvideo_macos.h"
+#endif
 }
 #include <SDL.h>
 #ifdef __APPLE__
@@ -48,7 +51,7 @@ enum {BUTTON, CHECK, RANGE, FIELD, ROW, COLOUR, PLATE, ICON};
 enum {OPT=1,MAIN,OPS,LOBBY,BROWSER,DATABASE,CHOICE,SIDE,DEBRIEF,IMPORTMAP};
 enum {TAB=1,RESET,BACK,RANGESET,DROP,DROPCHOICE,MODE,DISP,OPSTOP,OPSFILTER,
  MAPROW,SEATDONE,SEND,MPSETUP,MPHANDLE,OPTROW,SKRANGE,OPTITEM,SKITEM,SKRANDOM,SKCOUNTRY,RARANGE,RACHECK,
- SETRANGE,GPCHECK,LANGDROP,LANGPICK,LANGGO,LANGCANCEL,LANGCLOSE,SKMODE,KEYCAP,KEYDRAG,GPSCHEME};
+ SETRANGE,GPCHECK,LANGDROP,LANGPICK,LANGGO,LANGCANCEL,LANGCLOSE,SKMODE,KEYCAP,KEYDRAG,GPSCHEME,HDVIDEO};
 struct View {
  int kind=0,w=0,h=0,scale=1,x=0,y=0,fbw=0,fbh=0,mousex=-1000,mousey=-1000;
  int held=-1,drag=-1,section=0,sksection=0,opsfilter=-1,opstop=0,drop=-1;
@@ -815,11 +818,16 @@ void keyspage(){
    with it, and OK, Back and Escape close the screen from any tab as before. More is the
    picture's own overflow and is reached from its button. */
 void visuals(DOPT_State *st){
- static const char *cats[]={"Display","World","Effects","Interface","More","Gameplay","Audio"};
- static const int tabs[]={0,1,2,3,5,6};
+ static const char *cats[]={"Display","World","Effects","Interface","More","Gameplay","Audio","Keys","Videos"};
+ static const int tabs[]={0,1,2,3,5,6
+#ifdef OPENCNC3D_MP4
+ ,8
+#endif
+ };
  const int shrink=v.compact?72:0;
  // More retains source settings absent from the review fixture, without dropping them.
- for(int i=0;i<6;i++){Seat &q=add(-1,cats[tabs[i]],38+i*158,86,148);q.action=TAB;q.arg=tabs[i];q.active=v.section==tabs[i]||(v.section==7&&tabs[i]==5);}
+ const int tabCount=sizeof(tabs)/sizeof(tabs[0]), tabPitch=950/tabCount;
+ for(int i=0;i<tabCount;i++){Seat &q=add(-1,cats[tabs[i]],38+i*tabPitch,86,tabPitch-10);q.action=TAB;q.arg=tabs[i];q.active=v.section==tabs[i]||(v.section==7&&tabs[i]==5);}
  /* a box left waiting for a key stops waiting when the page it is on goes */
  if(v.section!=7)kbcap=-1;
  const char *modes[]={"Classic","N64","Enhanced"};
@@ -832,7 +840,19 @@ void visuals(DOPT_State *st){
   for(int i=0;i<3;i++){Seat &q=add(-1,modes[i],534+i*144,208,140);q.action=MODE;q.arg=i;q.active=st->vis.mode==i;q.disabled=i==1&&st->n64_unavailable;}
   text(std::string(modes[st->vis.mode])+" presentation",536,278,MUTED);
   optcheck(st,DOPT_VE_GAMMA,536,406);
- }else if(v.section==1){
+ }
+#ifdef OPENCNC3D_MP4
+ else if(v.section==8){
+  well("VIDEO QUALITY",38,160,940,358-shrink);
+  Seat &q=add(-880,"High quality videos",56,210,880,36,CHECK);
+  q.action=HDVIDEO;q.value=hdvideo_prefer_hd();q.active=false;
+  text("Use upscaled cinematics when available.",56,266,MUTED);
+  text(std::to_string(hdvideo_available_count())+" HD video files found",56,310,ACCENT);
+  text("Missing HD videos play in original quality.",56,354,MUTED);
+  text("Changes apply to the next video.",56,394,MUTED);
+ }
+#endif
+ else if(v.section==1){
   well("SURFACES",38,160,460,358-shrink);well("OBJECTS",518,160,460,358-shrink);
   optdrop(st,DOPT_VE_TEXSET,56,244);optcheck(st,DOPT_VE_WATER,56,v.compact?300:314);optcheck(st,DOPT_VE_BILINEAR,56,v.compact?344:366);
   optdrop(st,DOPT_VE_INFSET,536,244);optcheck(st,DOPT_VE_TREES,536,v.compact?300:314);optcheck(st,DOPT_VE_GRASS,536,v.compact?344:366);optcheck(st,DOPT_VE_TIB3D,536,v.compact?388:418);
@@ -1000,6 +1020,9 @@ extern "C" int em_opt_release(DOPT_State *st,int x,int y){
  if(kbcap>=0&&(n<0||v.seats[n].action!=KEYCAP)){kbmsg=std::string(FX_KEYS[kbcap].label)+": unchanged";kbcap=-1;}
  if(n<0)return v.popupFirst>=0?0:dopt_release(st,x,y);if(n!=held)return 0;Seat q=v.seats[n];
  switch(q.action){
+#ifdef OPENCNC3D_MP4
+ case HDVIDEO:hdvideo_set_prefer_hd(!hdvideo_prefer_hd());return 0;
+#endif
  case KEYCAP:kbcap=kbcap==q.arg?-1:q.arg;kbmsg.clear();return 0;
  case KEYDRAG:if(keyhooks)keyhooks->set_grab(q.arg);return 0;
  case GPSCHEME:dopt_enh_gameplay_set(st,DOPT_G_MOUSE,q.arg);return 0;

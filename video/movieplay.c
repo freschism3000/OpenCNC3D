@@ -70,7 +70,8 @@ typedef struct {
     unsigned char lut[256 * 4];  /* the current palette, widened once per change    */
     int lut_from;                /* which slot's palette is in the lut              */
 
-    int vpx, vpy, scale;         /* letterbox, recomputed every present             */
+    int vpx, vpy, fit_hd;
+    float scale;         /* letterbox, recomputed every present             */
 } MOV_P;
 
 /* --------------------------------------------------------------------------- layout */
@@ -87,7 +88,10 @@ static void mov_layout(MOV_P *p)
 {
     int w = 0, h = 0, sc;
     SDL_GL_GetDrawableSize(p->win, &w, &h);
-    if (w < p->plate_w || h < p->plate_h) {
+    if (p->fit_hd) {
+        float sx = (float)w / p->plate_w, sy = (float)h / p->plate_h;
+        p->scale = sx < sy ? sx : sy;
+    } else if (w < p->plate_w || h < p->plate_h) {
         p->scale = 1;
     } else {
         sc = w / p->plate_w;
@@ -451,6 +455,13 @@ int mov_play(SDL_Window *win, const char *path, const MOV_Opts *opts,
     p.win = win;
     p.o = &o;
     p.a = audio;
+    p.fit_hd = vq_is_rgba(m);
+    /* Scale the DOS virtual plate by the same factor as the source replacement,
+       preserving its letterbox area for 320x156 campaign videos. */
+    if (p.fit_hd) {
+        int virtual_h = vq_width(m) * MOV_DEF_PLATE_H / MOV_DEF_PLATE_W;
+        if (virtual_h > o.plate_h) o.plate_h = virtual_h;
+    }
     p.plate_w = o.plate_w;
     p.plate_h = o.plate_h;
     p.tw = mov_pot(p.plate_w);
@@ -459,9 +470,10 @@ int mov_play(SDL_Window *win, const char *path, const MOV_Opts *opts,
     p.rgba = (unsigned char *)calloc((size_t)p.plate_w * p.plate_h * 4, 1);
     p.padded = (unsigned char *)calloc((size_t)p.tw * p.th * 4, 1);
     for (i = 0; i < MOV_RING; i++) {
-        ring[i].pix = (unsigned char *)calloc((size_t)vq_width(m) * vq_height(m), 1);
+        ring[i].pix = (unsigned char *)calloc((size_t)vq_width(m) * vq_height(m), vq_is_rgba(m) ? 4 : 1);
         ring[i].index = -1;
     }
+    for (i = 0; i < MOV_RING; i++) if (!ring[i].pix) { rc = MOV_ERROR; goto cleanup; }
     if (!p.rgba || !p.padded) {
         rc = MOV_ERROR;
         goto cleanup;
@@ -470,8 +482,8 @@ int mov_play(SDL_Window *win, const char *path, const MOV_Opts *opts,
 
     glGenTextures(1, &p.tex);
     glBindTexture(GL_TEXTURE_2D, p.tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, p.fit_hd ? GL_LINEAR : GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, p.fit_hd ? GL_LINEAR : GL_NEAREST);
     /* NOT registered with the bilinear switch, so it cannot reach this however it is
        flipped. A movie is neither UI nor world -- it is a 320x200 VQA upscaled to the
        window, and a filter would arguably help it -- so this one was a judgement call
@@ -554,7 +566,13 @@ int mov_play(SDL_Window *win, const char *path, const MOV_Opts *opts,
                 mov_build_lut(&p, s->pal);
                 p.lut_from = s->index;
             }
-            mov_frame_to_rgba(&p, s->pix, vq_width(m), vq_height(m));
+            if (vq_is_rgba(m)) {
+                int y, ox = (p.plate_w - vq_width(m)) / 2;
+                int oy = (p.plate_h - vq_height(m)) / 2;
+                for (y = 0; y < vq_height(m); ++y)
+                    memcpy(p.rgba + ((size_t)(y + oy) * p.plate_w + ox) * 4,
+                           s->pix + (size_t)y * vq_width(m) * 4, (size_t)vq_width(m) * 4);
+            } else mov_frame_to_rgba(&p, s->pix, vq_width(m), vq_height(m));
             mov_upload(&p, p.rgba);
             mov_present(&p);
             if (mov_want_shot(&o, s->index)) {
@@ -591,12 +609,17 @@ int mov_play(SDL_Window *win, const char *path, const MOV_Opts *opts,
         while (!eof && count < MOV_RING) {
             MOV_Slot *s = &ring[(head + count) % MOV_RING];
             int n, r = vq_next_frame(m);
+            if (r < 0) {
+                fprintf(stderr, "movie: decoding failed: %s\n", path);
+                rc = MOV_ERROR;
+                goto done;
+            }
             if (r != 1) {
                 eof = 1;
                 video_end_ms = SDL_GetTicks() - wall0;
                 break;
             }
-            memcpy(s->pix, vq_pixels(m), (size_t)vq_width(m) * vq_height(m));
+            memcpy(s->pix, vq_pixels(m), (size_t)vq_width(m) * vq_height(m) * (vq_is_rgba(m) ? 4 : 1));
             memcpy(s->pal, vq_palette(m), 768);
             s->index = decoded;
             decoded++;

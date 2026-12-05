@@ -60,7 +60,7 @@ INC="-I../game -I../menu -I../video -I../audio"
 python3 ../tools/map-archive/build.py mac
 INC="$INC -I../build-native/map-archive/cache/libarchive-3.8.10/libarchive"
 ARCHIVE_LIBS="../build-native/map-archive/mac/libmaparchive.a ../build-native/map-archive/mac/libmaplzma.a"
-CDEFS="-DGL_SILENCE_DEPRECATION -DOPENCNC3D_MAP_ARCHIVE_STATIC=1 -DLIBARCHIVE_STATIC"
+CDEFS="-DOPENCNC3D_MP4 -DGL_SILENCE_DEPRECATION -DOPENCNC3D_MAP_ARCHIVE_STATIC=1 -DLIBARCHIVE_STATIC"
 # A COOKED BUILD: tools/release.sh sets OPENCNC3D_COOKED=1 for the packages it cuts, and the
 # define removes the F5 tuning panel's every door (game/fx_panel.h). A developer's own
 # build never sets it. It has to reach cnc_eyes.cpp and opencnc3d.cpp, which is why both
@@ -70,6 +70,11 @@ CDEFS="-DGL_SILENCE_DEPRECATION -DOPENCNC3D_MAP_ARCHIVE_STATIC=1 -DLIBARCHIVE_ST
 # No optional module is built into this binary (game/module_switches.h).
 MODULE_OBJ=""
 MODULE_FRAMEWORKS=""
+
+# Native MP4 replacement decoder (macOS only).
+clang $OPENCNC3D_ARCH -O2 -g -Wall -Wno-deprecated-declarations $(sdl2-config --cflags) -c ../video/hdvideo_macos.m -o hdvideo_macos.o
+MODULE_OBJ="$MODULE_OBJ hdvideo_macos.o"
+MODULE_FRAMEWORKS="$MODULE_FRAMEWORKS -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework CoreGraphics -framework AppKit -framework Foundation"
 
 # The C half: DOS rasteriser, menu, menu shell, movie decoder, and the audio engine.
 #

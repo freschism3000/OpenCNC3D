@@ -7,12 +7,19 @@
 
 #include <stdlib.h>
 #include <string.h>
+#ifdef OPENCNC3D_MP4
+#include "hdvideo_macos.h"
+#include <unistd.h>
+#endif
 
 #define VQ_MAX_CB (2000 * 4 * 2 * 2) /* CBentries * blockw * blockh, with slack */
 
 struct VQ_Movie
 {
     FILE *fh;
+#ifdef OPENCNC3D_MP4
+    HDVideo *hd;
+#endif
     long end;
 
     int w, h, bw, bh, bpr, rows, blocks;
@@ -226,6 +233,23 @@ VQ_Movie *vq_open(const char *path, char *err, int errlen)
 
     if (!m)
         return NULL;
+#ifdef OPENCNC3D_MP4
+    /* Keep the original VQA as the reversible fallback. Never rename MP4 to VQA. */
+    {
+        char override[4096], why[256];
+        if (hdvideo_override_path(path, override, sizeof override)) {
+                m->hd = hdvideo_open(override, why, sizeof why);
+                if (m->hd) {
+                    m->w = hdvideo_width(m->hd); m->h = hdvideo_height(m->hd);
+                    m->fps = hdvideo_fps(m->hd); m->frames = hdvideo_frames(m->hd);
+                    m->rate = 22050; m->channels = 1;
+                    fprintf(stderr, "MOVIE|HD|%s|%dx%d|%dfps\n", override, m->w, m->h, m->fps);
+                    return m;
+                }
+                fprintf(stderr, "MOVIE|HD-fallback|%s|%s\n", override, why);
+        }
+    }
+#endif
     m->fh = fopen(path, "rb");
     if (!m->fh) {
         snprintf(err, (size_t)errlen, "cannot open %s", path);
@@ -306,6 +330,9 @@ void vq_close(VQ_Movie *m)
 {
     if (!m)
         return;
+#ifdef OPENCNC3D_MP4
+    if (m->hd) hdvideo_close(m->hd);
+#endif
     if (m->fh)
         fclose(m->fh);
     free(m->frame);
@@ -324,14 +351,35 @@ int vq_frames(const VQ_Movie *m) { return m->frames; }
 int vq_fps(const VQ_Movie *m) { return m->fps ? m->fps : 15; }
 int vq_sample_rate(const VQ_Movie *m) { return m->rate; }
 int vq_channels(const VQ_Movie *m) { return m->channels; }
-const unsigned char *vq_pixels(const VQ_Movie *m) { return m->frame; }
+int vq_is_rgba(const VQ_Movie *m) {
+#ifdef OPENCNC3D_MP4
+    return m->hd != NULL;
+#else
+    (void)m; return 0;
+#endif
+}
+const unsigned char *vq_pixels(const VQ_Movie *m) {
+#ifdef OPENCNC3D_MP4
+    if (m->hd) return hdvideo_pixels(m->hd);
+#endif
+    return m->frame;
+}
 const unsigned char *vq_palette(const VQ_Movie *m) { return m->pal; }
 int vq_palette_dirty(const VQ_Movie *m) { return m->pal_dirty; }
-int vq_audio_pending(const VQ_Movie *m) { return (int)(m->pcm_len - m->pcm_head); }
+int vq_audio_pending(const VQ_Movie *m) {
+#ifdef OPENCNC3D_MP4
+    if (m->hd) return hdvideo_audio_pending(m->hd);
+#endif
+    return (int)(m->pcm_len - m->pcm_head);
+}
 
 int vq_take_audio(VQ_Movie *m, void *dst, int max)
 {
-    long have = m->pcm_len - m->pcm_head;
+    long have;
+#ifdef OPENCNC3D_MP4
+    if (m->hd) return hdvideo_take_audio(m->hd, dst, max);
+#endif
+    have = m->pcm_len - m->pcm_head;
     if (have <= 0)
         return 0;
     if (have > max)
@@ -448,6 +496,9 @@ int vq_next_frame(VQ_Movie *m)
 {
     unsigned char tag[8];
 
+#ifdef OPENCNC3D_MP4
+    if (m->hd) return hdvideo_next(m->hd);
+#endif
     m->pal_dirty = 0;
 
     for (;;) {
